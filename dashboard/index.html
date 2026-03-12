@@ -1,0 +1,1109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NavPath — Live Command Dashboard</title>
+
+  <!-- MQTT.js from CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mqtt/4.3.7/mqtt.min.js"></script>
+
+  <!-- Google Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Barlow:wght@300;500;700;900&family=Barlow+Condensed:wght@700;900&display=swap" rel="stylesheet" />
+
+  <style>
+    /* ══════════════════════════════════════════
+       CSS VARIABLES & RESET
+    ══════════════════════════════════════════ */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:          #080c10;
+      --surface:     #0d1420;
+      --surface2:    #111b2e;
+      --border:      rgba(0, 180, 255, 0.12);
+      --border-hot:  rgba(255, 80, 60, 0.6);
+
+      --cyan:        #00d4ff;
+      --cyan-dim:    rgba(0, 212, 255, 0.15);
+      --green:       #00ff88;
+      --green-dim:   rgba(0, 255, 136, 0.12);
+      --amber:       #ffbb00;
+      --red:         #ff4040;
+      --red-dim:     rgba(255, 64, 64, 0.15);
+      --white:       #e8f4ff;
+      --muted:       #4a6380;
+
+      --font-mono:  'Share Tech Mono', monospace;
+      --font-ui:    'Barlow', sans-serif;
+      --font-cond:  'Barlow Condensed', sans-serif;
+
+      --glow-cyan:  0 0 20px rgba(0, 212, 255, 0.4);
+      --glow-green: 0 0 20px rgba(0, 255, 136, 0.4);
+      --glow-red:   0 0 20px rgba(255, 64, 64, 0.5);
+      --glow-amber: 0 0 20px rgba(255, 187, 0, 0.4);
+    }
+
+    html, body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--white);
+      font-family: var(--font-ui);
+      overflow-x: hidden;
+    }
+
+    /* Animated grid background */
+    body::before {
+      content: '';
+      position: fixed;
+      inset: 0;
+      background-image:
+        linear-gradient(rgba(0,180,255,0.03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(0,180,255,0.03) 1px, transparent 1px);
+      background-size: 40px 40px;
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    /* Scanline overlay */
+    body::after {
+      content: '';
+      position: fixed;
+      inset: 0;
+      background: repeating-linear-gradient(
+        0deg,
+        transparent,
+        transparent 2px,
+        rgba(0,0,0,0.08) 2px,
+        rgba(0,0,0,0.08) 4px
+      );
+      pointer-events: none;
+      z-index: 1;
+    }
+
+    /* ══════════════════════════════════════════
+       LAYOUT
+    ══════════════════════════════════════════ */
+    .app {
+      position: relative;
+      z-index: 2;
+      min-height: 100vh;
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      padding: 0 20px 20px;
+      max-width: 1400px;
+      margin: 0 auto;
+    }
+
+    /* ══════════════════════════════════════════
+       HEADER
+    ══════════════════════════════════════════ */
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 20px 0 16px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 20px;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+
+    .header-logo {
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+    }
+
+    .logo-text {
+      font-family: var(--font-cond);
+      font-size: 32px;
+      font-weight: 900;
+      color: var(--cyan);
+      letter-spacing: 4px;
+      text-transform: uppercase;
+      text-shadow: var(--glow-cyan);
+    }
+
+    .logo-sub {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+      letter-spacing: 2px;
+      text-transform: uppercase;
+    }
+
+    .header-status {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+    }
+
+    .mqtt-indicator {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+      transition: background 0.3s, box-shadow 0.3s;
+    }
+    .dot.connected { background: var(--green); box-shadow: var(--glow-green); animation: pulse-dot 2s infinite; }
+    .dot.error     { background: var(--red);   box-shadow: var(--glow-red); }
+
+    @keyframes pulse-dot {
+      0%, 100% { opacity: 1; }
+      50%       { opacity: 0.4; }
+    }
+
+    .sys-clock {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      color: var(--muted);
+      letter-spacing: 1px;
+    }
+
+    /* ══════════════════════════════════════════
+       MAIN GRID
+    ══════════════════════════════════════════ */
+    .main-grid {
+      display: grid;
+      grid-template-columns: 1fr 340px;
+      grid-template-rows: auto auto 1fr;
+      gap: 16px;
+    }
+
+    /* ══════════════════════════════════════════
+       CARDS / PANELS
+    ══════════════════════════════════════════ */
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .panel::before {
+      content: '';
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, var(--cyan), transparent);
+      opacity: 0.4;
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .panel-title {
+      font-family: var(--font-cond);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 3px;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    .panel-body { padding: 16px; }
+
+    /* ══════════════════════════════════════════
+       STAT ROW (top metrics)
+    ══════════════════════════════════════════ */
+    .stat-row {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 12px;
+      grid-column: 1 / -1;
+    }
+
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 16px;
+      text-align: center;
+      position: relative;
+      overflow: hidden;
+      transition: border-color 0.3s;
+    }
+
+    .stat-card::after {
+      content: '';
+      position: absolute;
+      bottom: 0; left: 0; right: 0;
+      height: 2px;
+      background: var(--cyan);
+      opacity: 0.3;
+      transition: opacity 0.3s;
+    }
+
+    .stat-card:hover { border-color: rgba(0, 212, 255, 0.3); }
+    .stat-card:hover::after { opacity: 0.8; }
+
+    .stat-label {
+      font-family: var(--font-mono);
+      font-size: 9px;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+
+    .stat-value {
+      font-family: var(--font-cond);
+      font-size: 36px;
+      font-weight: 900;
+      color: var(--cyan);
+      line-height: 1;
+      text-shadow: var(--glow-cyan);
+      transition: color 0.3s;
+    }
+
+    .stat-unit {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
+    /* ══════════════════════════════════════════
+       AMBULANCE PANEL
+    ══════════════════════════════════════════ */
+    .amb-panel {
+      grid-column: 1;
+    }
+
+    .gps-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+
+    .gps-field {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      padding: 10px 14px;
+    }
+
+    .gps-field-label {
+      font-family: var(--font-mono);
+      font-size: 9px;
+      letter-spacing: 2px;
+      color: var(--muted);
+      text-transform: uppercase;
+      margin-bottom: 4px;
+    }
+
+    .gps-field-value {
+      font-family: var(--font-mono);
+      font-size: 15px;
+      color: var(--white);
+      transition: color 0.3s;
+    }
+
+    .gps-field-value.fresh { color: var(--green); }
+
+    /* Fix quality indicator */
+    .fix-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 2px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: bold;
+      letter-spacing: 1px;
+    }
+    .fix-badge.valid   { background: var(--green-dim);  color: var(--green); border: 1px solid rgba(0,255,136,0.3); }
+    .fix-badge.invalid { background: var(--red-dim);    color: var(--red);   border: 1px solid rgba(255,64,64,0.3); }
+
+    /* ══════════════════════════════════════════
+       TRAFFIC LIGHT PANEL
+    ══════════════════════════════════════════ */
+    .tl-panel {
+      grid-column: 2;
+      grid-row: 2 / 4;
+    }
+
+    .tl-visual {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .tl-housing {
+      background: #141414;
+      border: 2px solid #222;
+      border-radius: 12px;
+      padding: 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      box-shadow: 0 0 40px rgba(0,0,0,0.8), inset 0 0 20px rgba(0,0,0,0.5);
+      position: relative;
+    }
+
+    .tl-lane-label {
+      font-family: var(--font-cond);
+      font-size: 9px;
+      letter-spacing: 3px;
+      color: var(--muted);
+      text-align: center;
+      text-transform: uppercase;
+    }
+
+    .tl-lights {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .light-bulb {
+      width: 48px;
+      height: 48px;
+      border-radius: 50%;
+      position: relative;
+      transition: all 0.2s ease;
+    }
+
+    .light-bulb::after {
+      content: '';
+      position: absolute;
+      top: 25%;
+      left: 20%;
+      width: 35%;
+      height: 30%;
+      background: rgba(255,255,255,0.3);
+      border-radius: 50%;
+      filter: blur(4px);
+      pointer-events: none;
+    }
+
+    /* OFF states */
+    .bulb-red    { background: #3a0808; border: 2px solid #5a1010; }
+    .bulb-yellow { background: #2a2200; border: 2px solid #4a3800; }
+    .bulb-green  { background: #002a10; border: 2px solid #004a20; }
+
+    /* ON states */
+    .bulb-red.on    { background: #ff2020; box-shadow: 0 0 30px rgba(255,32,32,0.8), 0 0 60px rgba(255,0,0,0.4); border-color: #ff6060; }
+    .bulb-yellow.on { background: #ffc000; box-shadow: 0 0 30px rgba(255,192,0,0.8),  0 0 60px rgba(255,160,0,0.4); border-color: #ffd060; }
+    .bulb-green.on  { background: #00e050; box-shadow: 0 0 30px rgba(0,224,80,0.8),   0 0 60px rgba(0,200,60,0.4);  border-color: #40ff80; }
+
+    .tl-separator {
+      height: 1px;
+      background: var(--border);
+      width: 100%;
+    }
+
+    .tl-state-label {
+      font-family: var(--font-cond);
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 2px;
+      text-align: center;
+      text-transform: uppercase;
+      padding: 8px 16px;
+      border-radius: 3px;
+      transition: all 0.3s;
+    }
+
+    .tl-state-label.normal   { color: var(--cyan);  background: var(--cyan-dim); }
+    .tl-state-label.override { color: var(--red);   background: var(--red-dim);
+      animation: flash-override 0.5s infinite alternate; }
+
+    @keyframes flash-override {
+      from { opacity: 1; }
+      to   { opacity: 0.5; }
+    }
+
+    .distance-meter {
+      width: 100%;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      padding: 12px;
+    }
+
+    .distance-bar-track {
+      height: 6px;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      overflow: hidden;
+      margin-top: 8px;
+    }
+
+    .distance-bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, var(--red), var(--amber), var(--green));
+      border-radius: 3px;
+      transition: width 0.5s ease;
+      width: 100%;
+    }
+
+    .distance-value {
+      font-family: var(--font-mono);
+      font-size: 22px;
+      color: var(--white);
+      text-align: center;
+    }
+
+    .distance-value span {
+      font-size: 12px;
+      color: var(--muted);
+      margin-left: 4px;
+    }
+
+    /* ══════════════════════════════════════════
+       EVENT LOG
+    ══════════════════════════════════════════ */
+    .log-panel {
+      grid-column: 1;
+      grid-row: 3;
+      max-height: 280px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .log-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 1.7;
+    }
+
+    .log-body::-webkit-scrollbar { width: 4px; }
+    .log-body::-webkit-scrollbar-track { background: var(--surface); }
+    .log-body::-webkit-scrollbar-thumb { background: var(--muted); border-radius: 2px; }
+
+    .log-entry {
+      padding: 3px 8px;
+      border-radius: 2px;
+      display: flex;
+      gap: 10px;
+      opacity: 0;
+      animation: slide-in 0.3s ease forwards;
+    }
+
+    @keyframes slide-in {
+      from { transform: translateX(-10px); opacity: 0; }
+      to   { transform: translateX(0);     opacity: 1; }
+    }
+
+    .log-entry:hover { background: rgba(255,255,255,0.03); }
+
+    .log-time  { color: var(--muted); flex-shrink: 0; }
+    .log-tag   { flex-shrink: 0; padding: 0 6px; border-radius: 2px; font-weight: bold; }
+    .log-msg   { color: var(--white); }
+
+    .tag-override { background: rgba(255,64,64,0.15); color: var(--red); }
+    .tag-resume   { background: rgba(0,255,136,0.12); color: var(--green); }
+    .tag-info     { background: rgba(0,212,255,0.1);  color: var(--cyan); }
+    .tag-gps      { background: rgba(255,255,255,0.06); color: var(--muted); }
+    .tag-warn     { background: rgba(255,187,0,0.12); color: var(--amber); }
+
+    /* ══════════════════════════════════════════
+       OVERRIDE ALERT OVERLAY
+    ══════════════════════════════════════════ */
+    .alert-bar {
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      background: linear-gradient(90deg, var(--red), #ff7700, var(--red));
+      background-size: 200% 100%;
+      color: #fff;
+      font-family: var(--font-cond);
+      font-size: 14px;
+      font-weight: 900;
+      letter-spacing: 4px;
+      text-align: center;
+      padding: 8px;
+      z-index: 1000;
+      transform: translateY(-100%);
+      transition: transform 0.3s ease;
+      text-transform: uppercase;
+      animation: shimmer-bg 1s infinite linear;
+    }
+
+    .alert-bar.visible { transform: translateY(0); }
+
+    @keyframes shimmer-bg {
+      from { background-position: 0% 50%; }
+      to   { background-position: 100% 50%; }
+    }
+
+    /* ══════════════════════════════════════════
+       FOOTER
+    ══════════════════════════════════════════ */
+    .footer {
+      border-top: 1px solid var(--border);
+      padding: 12px 0 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--muted);
+      letter-spacing: 1px;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    /* ══════════════════════════════════════════
+       RESPONSIVE
+    ══════════════════════════════════════════ */
+    @media (max-width: 900px) {
+      .main-grid {
+        grid-template-columns: 1fr;
+      }
+      .tl-panel { grid-column: 1; grid-row: auto; }
+      .stat-row { grid-template-columns: repeat(3, 1fr); }
+    }
+
+    /* Number transitions */
+    .flash-update {
+      animation: flash-val 0.4s ease;
+    }
+    @keyframes flash-val {
+      0%   { color: var(--cyan); text-shadow: var(--glow-cyan); }
+      100% { color: inherit;     text-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+
+<!-- Emergency Alert Bar -->
+<div class="alert-bar" id="alertBar">
+  🚨 EMERGENCY OVERRIDE ACTIVE — AMBULANCE APPROACHING 🚨
+</div>
+
+<div class="app">
+
+  <!-- ════ HEADER ════ -->
+  <header class="header">
+    <div class="header-logo">
+      <div>
+        <div class="logo-text">NavPath</div>
+        <div class="logo-sub">Autonomous Green Corridor System · v1.0</div>
+      </div>
+    </div>
+    <div class="header-status">
+      <div class="mqtt-indicator">
+        <div class="dot" id="mqttDot"></div>
+        <span id="mqttLabel" style="color:var(--muted)">Connecting…</span>
+      </div>
+      <div class="sys-clock" id="sysClock">--:--:--</div>
+    </div>
+  </header>
+
+  <!-- ════ MAIN GRID ════ -->
+  <main class="main-grid">
+
+    <!-- ── Stat Row ── -->
+    <div class="stat-row">
+      <div class="stat-card">
+        <div class="stat-label">GPS Messages</div>
+        <div class="stat-value" id="statGPS">0</div>
+        <div class="stat-unit">received</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Overrides</div>
+        <div class="stat-value" id="statOverrides" style="color:var(--red)">0</div>
+        <div class="stat-unit">issued</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Resumes</div>
+        <div class="stat-value" id="statResumes" style="color:var(--green)">0</div>
+        <div class="stat-unit">issued</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Speed</div>
+        <div class="stat-value" id="statSpeed">—</div>
+        <div class="stat-unit">km/h</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Uptime</div>
+        <div class="stat-value" id="statUptime">0</div>
+        <div class="stat-unit">seconds</div>
+      </div>
+    </div>
+
+    <!-- ── Ambulance GPS Panel ── -->
+    <div class="panel amb-panel">
+      <div class="panel-header">
+        <div class="panel-title">▲ Ambulance Unit — AMB-01</div>
+        <div id="fixBadge" class="fix-badge invalid">NO FIX</div>
+      </div>
+      <div class="panel-body">
+        <div class="gps-grid">
+          <div class="gps-field">
+            <div class="gps-field-label">Latitude</div>
+            <div class="gps-field-value" id="gpsLat">—</div>
+          </div>
+          <div class="gps-field">
+            <div class="gps-field-label">Longitude</div>
+            <div class="gps-field-value" id="gpsLon">—</div>
+          </div>
+          <div class="gps-field">
+            <div class="gps-field-label">Altitude</div>
+            <div class="gps-field-value" id="gpsAlt">—</div>
+          </div>
+          <div class="gps-field">
+            <div class="gps-field-label">Heading</div>
+            <div class="gps-field-value" id="gpsHdg">—</div>
+          </div>
+          <div class="gps-field">
+            <div class="gps-field-label">HDOP (Accuracy)</div>
+            <div class="gps-field-value" id="gpsHdop">—</div>
+          </div>
+          <div class="gps-field">
+            <div class="gps-field-label">Satellites</div>
+            <div class="gps-field-value" id="gpsSats">—</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── Traffic Light Panel ── -->
+    <div class="panel tl-panel">
+      <div class="panel-header">
+        <div class="panel-title">◈ Traffic Light — TL-001</div>
+        <div id="tlStateDot" class="dot connected"></div>
+      </div>
+      <div class="panel-body">
+        <div class="tl-visual">
+
+          <!-- Intersection visual: two lanes side by side -->
+          <div style="display:flex; gap:24px; justify-content:center;">
+
+            <!-- Ambulance Lane -->
+            <div style="text-align:center;">
+              <div class="tl-lane-label" style="margin-bottom:8px;">Amb Lane</div>
+              <div class="tl-housing">
+                <div class="tl-lights">
+                  <div class="light-bulb bulb-red"    id="amb_red"></div>
+                  <div class="light-bulb bulb-yellow" id="amb_yellow"></div>
+                  <div class="light-bulb bulb-green"  id="amb_green"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Cross Traffic Lane -->
+            <div style="text-align:center;">
+              <div class="tl-lane-label" style="margin-bottom:8px;">Cross Lane</div>
+              <div class="tl-housing">
+                <div class="tl-lights">
+                  <div class="light-bulb bulb-red"    id="cross_red"></div>
+                  <div class="light-bulb bulb-yellow" id="cross_yellow"></div>
+                  <div class="light-bulb bulb-green"  id="cross_green"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="tl-state-label normal" id="tlStateLabel">NORMAL CYCLE</div>
+
+          <div class="tl-separator"></div>
+
+          <!-- Distance Meter -->
+          <div class="distance-meter">
+            <div class="gps-field-label">Distance to TL-001</div>
+            <div class="distance-value" id="distValue">— <span>m</span></div>
+            <div class="distance-bar-track">
+              <div class="distance-bar-fill" id="distBar" style="width:100%"></div>
+            </div>
+            <div style="display:flex;justify-content:space-between;margin-top:4px;">
+              <span style="font-family:var(--font-mono);font-size:9px;color:var(--red)">0m</span>
+              <span style="font-family:var(--font-mono);font-size:9px;color:var(--muted)">GEO-FENCE</span>
+              <span style="font-family:var(--font-mono);font-size:9px;color:var(--green)">1000m+</span>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </div>
+
+    <!-- ── Event Log Panel ── -->
+    <div class="panel log-panel">
+      <div class="panel-header">
+        <div class="panel-title">◉ Event Log</div>
+        <span style="font-family:var(--font-mono);font-size:9px;color:var(--muted)" id="logCount">0 events</span>
+      </div>
+      <div class="log-body" id="logBody">
+        <!-- entries injected here -->
+      </div>
+    </div>
+
+  </main>
+
+  <!-- ════ FOOTER ════ -->
+  <footer class="footer">
+    <span>NavPath Autonomous Green Corridor System · Hackathon Demo</span>
+    <span>MQTT: broker.hivemq.com:8884 (WSS)</span>
+    <span id="footerMsgCount">msgs: 0</span>
+  </footer>
+
+</div>
+
+<!-- ════════════════════════════════════════════
+     JAVASCRIPT
+════════════════════════════════════════════ -->
+<script>
+'use strict';
+
+// ── Config ────────────────────────────────────
+const MQTT_BROKER_WS  = 'wss://broker.hivemq.com:8884/mqtt';  // WebSocket endpoint
+const CLIENT_ID       = 'navpath_dashboard_' + Math.random().toString(16).slice(2, 8);
+const GEOFENCE_RADIUS = 1000;  // meters
+
+const TOPICS = {
+  AMB_GPS:   'navpath/ambulance/gps',
+  ANALYTICS: 'navpath/analytics',
+  TL_STATE:  'navpath/trafficlight/+/state',
+  TL_STATUS: 'navpath/trafficlight/+/status',
+  AMB_STATUS:'navpath/ambulance/status',
+};
+
+// ── State ─────────────────────────────────────
+let state = {
+  connected: false,
+  lastAmbUpdate: null,
+  overrideActive: false,
+  tlState: 'UNKNOWN',
+  totalMsgs: 0,
+  eventCount: 0,
+};
+
+// ── DOM Refs ──────────────────────────────────
+const $ = id => document.getElementById(id);
+
+const dom = {
+  mqttDot:    $('mqttDot'),
+  mqttLabel:  $('mqttLabel'),
+  sysClock:   $('sysClock'),
+  alertBar:   $('alertBar'),
+  statGPS:    $('statGPS'),
+  statOverrides: $('statOverrides'),
+  statResumes:   $('statResumes'),
+  statSpeed:  $('statSpeed'),
+  statUptime: $('statUptime'),
+  fixBadge:   $('fixBadge'),
+  gpsLat:     $('gpsLat'),
+  gpsLon:     $('gpsLon'),
+  gpsAlt:     $('gpsAlt'),
+  gpsHdg:     $('gpsHdg'),
+  gpsHdop:    $('gpsHdop'),
+  gpsSats:    $('gpsSats'),
+  tlStateLabel: $('tlStateLabel'),
+  distValue:  $('distValue'),
+  distBar:    $('distBar'),
+  logBody:    $('logBody'),
+  logCount:   $('logCount'),
+  footerMsgCount: $('footerMsgCount'),
+  // Traffic lights
+  amb_red:    $('amb_red'),
+  amb_yellow: $('amb_yellow'),
+  amb_green:  $('amb_green'),
+  cross_red:  $('cross_red'),
+  cross_yellow:$('cross_yellow'),
+  cross_green: $('cross_green'),
+};
+
+// ── Traffic Light Visual Control ──────────────
+const TL_STATES = {
+  AMB_GREEN:    { amb: 'green',  cross: 'red'    },
+  AMB_YELLOW:   { amb: 'yellow', cross: 'red'    },
+  CROSS_GREEN:  { amb: 'red',    cross: 'green'  },
+  CROSS_YELLOW: { amb: 'red',    cross: 'yellow' },
+  OVERRIDE:     { amb: 'green',  cross: 'red'    },  // Same as AMB_GREEN but animated
+  UNKNOWN:      { amb: null,     cross: null     },
+};
+
+function setLight(prefix, color) {
+  // Turn all off
+  ['red', 'yellow', 'green'].forEach(c => {
+    dom[`${prefix}_${c}`].classList.remove('on');
+  });
+  // Turn target on
+  if (color) {
+    dom[`${prefix}_${color}`].classList.add('on');
+  }
+}
+
+function applyTLState(stateName, overrideActive) {
+  const mapping = TL_STATES[stateName] || TL_STATES.UNKNOWN;
+  setLight('amb',   mapping.amb);
+  setLight('cross', mapping.cross);
+
+  const label = dom.tlStateLabel;
+  if (overrideActive) {
+    label.textContent = '🚨 EMERGENCY OVERRIDE';
+    label.className = 'tl-state-label override';
+  } else {
+    const names = {
+      AMB_GREEN:    '● AMB LANE — GREEN',
+      AMB_YELLOW:   '● AMB LANE — YELLOW',
+      CROSS_GREEN:  '● CROSS LANE — GREEN',
+      CROSS_YELLOW: '● CROSS LANE — YELLOW',
+    };
+    label.textContent = names[stateName] || '○ NORMAL CYCLE';
+    label.className = 'tl-state-label normal';
+  }
+}
+
+// ── Distance Bar ─────────────────────────────
+function updateDistBar(distM) {
+  // Bar is full (100%) at 0m, empty at GEOFENCE_RADIUS+
+  const pct = Math.max(0, Math.min(100, (distM / GEOFENCE_RADIUS) * 100));
+  dom.distBar.style.width = `${100 - pct}%`;
+
+  if (distM === null || distM === undefined) {
+    dom.distValue.innerHTML = '— <span>m</span>';
+  } else {
+    const formatted = distM < 1000
+      ? `${Math.round(distM)} <span>m</span>`
+      : `${(distM / 1000).toFixed(2)} <span>km</span>`;
+    dom.distValue.innerHTML = formatted;
+  }
+}
+
+// ── Alert Bar ────────────────────────────────
+function setAlertBar(visible) {
+  dom.alertBar.classList.toggle('visible', visible);
+}
+
+// ── Event Log ────────────────────────────────
+const MAX_LOG_ENTRIES = 150;
+
+function addLog(type, message) {
+  const now = new Date();
+  const timeStr = now.toTimeString().slice(0, 8);
+
+  const entry = document.createElement('div');
+  entry.className = 'log-entry';
+
+  const tagClass = {
+    OVERRIDE: 'tag-override',
+    RESUME:   'tag-resume',
+    INFO:     'tag-info',
+    GPS:      'tag-gps',
+    WARN:     'tag-warn',
+  }[type] || 'tag-info';
+
+  entry.innerHTML = `
+    <span class="log-time">${timeStr}</span>
+    <span class="log-tag ${tagClass}">${type}</span>
+    <span class="log-msg">${message}</span>
+  `;
+
+  dom.logBody.prepend(entry);  // Newest at top
+
+  // Trim old entries
+  const entries = dom.logBody.querySelectorAll('.log-entry');
+  if (entries.length > MAX_LOG_ENTRIES) {
+    entries[entries.length - 1].remove();
+  }
+
+  state.eventCount++;
+  dom.logCount.textContent = `${state.eventCount} events`;
+}
+
+// ── Value flash animation ─────────────────────
+function flashValue(el) {
+  el.classList.remove('flash-update');
+  void el.offsetWidth;  // Reflow
+  el.classList.add('flash-update');
+}
+
+// ── Handle Analytics Message ──────────────────
+function handleAnalytics(data) {
+  const amb = data.ambulance;
+  const tls = data.traffic_lights || [];
+
+  // Stats
+  const prevGPS = parseInt(dom.statGPS.textContent) || 0;
+  dom.statGPS.textContent = data.gps_count || 0;
+  dom.statOverrides.textContent = data.overrides || 0;
+  dom.statResumes.textContent   = data.resumes || 0;
+  dom.statUptime.textContent    = Math.round(data.uptime_s || 0);
+  if (amb) dom.statSpeed.textContent = amb.speed !== undefined ? Math.round(amb.speed) : '—';
+
+  if (data.gps_count !== prevGPS) flashValue(dom.statGPS);
+
+  // GPS fields
+  if (amb) {
+    dom.fixBadge.textContent  = amb.fix ? 'NavIC FIX ✓' : 'NO FIX';
+    dom.fixBadge.className    = `fix-badge ${amb.fix ? 'valid' : 'invalid'}`;
+    dom.gpsLat.textContent    = amb.lat  != null ? amb.lat.toFixed(7)  : '—';
+    dom.gpsLon.textContent    = amb.lon  != null ? amb.lon.toFixed(7)  : '—';
+    dom.gpsAlt.textContent    = amb.alt  != null ? `${amb.alt} m`      : '—';
+    dom.gpsHdg.textContent    = amb.heading != null ? `${amb.heading}°` : '—';
+    dom.gpsHdop.textContent   = amb.hdop != null ? amb.hdop           : '—';
+    // Sats not in analytics, that's ok
+  }
+
+  // Traffic light
+  const tl = tls.find(t => t.id === 'TL-001');
+  if (tl) {
+    updateDistBar(tl.distance_m);
+
+    const wasOverride = state.overrideActive;
+    state.overrideActive = tl.override_active;
+
+    if (tl.override_active !== wasOverride) {
+      if (tl.override_active) {
+        setAlertBar(true);
+        applyTLState('OVERRIDE', true);
+        addLog('OVERRIDE', `TL-001 locked GREEN — ambulance ${Math.round(tl.distance_m)}m away`);
+      } else {
+        setAlertBar(false);
+        addLog('RESUME', `TL-001 cleared — normal cycle resumed`);
+      }
+    }
+  }
+}
+
+// ── Handle Raw GPS Message ────────────────────
+function handleGPS(data) {
+  // Log every 5th message to keep the log clean
+  if (data.seq % 5 === 0) {
+    const fixStr = data.fix ? 'FIX' : 'NO FIX';
+    addLog('GPS', `seq=${data.seq} | ${fixStr} | lat=${data.lat?.toFixed(5)} lon=${data.lon?.toFixed(5)} | ${data.spd_kmh?.toFixed(1)}km/h`);
+  }
+}
+
+// ── Handle TL State ───────────────────────────
+function handleTLState(data) {
+  if (data.state && data.state !== state.tlState) {
+    state.tlState = data.state;
+    if (!state.overrideActive) {
+      applyTLState(data.state, false);
+    }
+  }
+}
+
+// ── Clock ─────────────────────────────────────
+function updateClock() {
+  const now = new Date();
+  dom.sysClock.textContent = now.toTimeString().slice(0, 8);
+}
+setInterval(updateClock, 1000);
+updateClock();
+
+// ── MQTT Setup ────────────────────────────────
+let client;
+
+function connectMQTT() {
+  addLog('INFO', `Connecting to ${MQTT_BROKER_WS} as ${CLIENT_ID}`);
+
+  client = mqtt.connect(MQTT_BROKER_WS, {
+    clientId: CLIENT_ID,
+    clean: true,
+    reconnectPeriod: 3000,
+  });
+
+  client.on('connect', () => {
+    state.connected = true;
+    dom.mqttDot.className   = 'dot connected';
+    dom.mqttLabel.textContent = 'MQTT Connected';
+    dom.mqttLabel.style.color = 'var(--green)';
+
+    // Subscribe to all topics
+    Object.values(TOPICS).forEach(topic => {
+      client.subscribe(topic, { qos: 0 }, (err) => {
+        if (!err) addLog('INFO', `Subscribed: ${topic}`);
+        else addLog('WARN', `Subscribe failed: ${topic} — ${err.message}`);
+      });
+    });
+
+    addLog('INFO', 'NavPath dashboard ready — awaiting data');
+  });
+
+  client.on('disconnect', () => {
+    state.connected = false;
+    dom.mqttDot.className = 'dot error';
+    dom.mqttLabel.textContent = 'Disconnected';
+    dom.mqttLabel.style.color = 'var(--red)';
+    addLog('WARN', 'MQTT disconnected');
+  });
+
+  client.on('error', (err) => {
+    dom.mqttDot.className = 'dot error';
+    dom.mqttLabel.textContent = 'Connection Error';
+    addLog('WARN', `MQTT error: ${err.message}`);
+  });
+
+  client.on('reconnect', () => {
+    dom.mqttLabel.textContent = 'Reconnecting…';
+    dom.mqttLabel.style.color = 'var(--amber)';
+  });
+
+  client.on('message', (topic, payload) => {
+    state.totalMsgs++;
+    dom.footerMsgCount.textContent = `msgs: ${state.totalMsgs}`;
+
+    let data;
+    try {
+      data = JSON.parse(payload.toString());
+    } catch (e) {
+      addLog('WARN', `Bad JSON on ${topic}`);
+      return;
+    }
+
+    if (topic === TOPICS.ANALYTICS) {
+      handleAnalytics(data);
+    } else if (topic === TOPICS.AMB_GPS) {
+      handleGPS(data);
+    } else if (topic.includes('/state')) {
+      handleTLState(data);
+    } else if (topic.includes('/status')) {
+      addLog('INFO', `Status from ${data.unit || topic}: ${data.status}`);
+    }
+  });
+}
+
+// ── Simulate normal TL cycle (for demo without hardware) ──
+// This runs client-side so you can see the lights cycle even
+// before the traffic light ESP32 sends its first state report.
+let simState = 'AMB_GREEN';
+const simCycle = ['AMB_GREEN', 'AMB_YELLOW', 'CROSS_GREEN', 'CROSS_YELLOW'];
+const simDurations = [4000, 1500, 4000, 1500];
+let simIdx = 0;
+
+function runSimCycle() {
+  if (!state.overrideActive) {
+    applyTLState(simCycle[simIdx], false);
+    simState = simCycle[simIdx];
+  }
+  simIdx = (simIdx + 1) % simCycle.length;
+  setTimeout(runSimCycle, simDurations[simIdx]);
+}
+
+// Start TL simulation after a short delay
+setTimeout(runSimCycle, 1000);
+
+// ── Boot ──────────────────────────────────────
+addLog('INFO', 'NavPath Dashboard v1.0 initializing…');
+addLog('INFO', 'Project: Autonomous Green Corridor System');
+updateDistBar(null);
+connectMQTT();
+</script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+# NavPath — Required Arduino Libraries
+# Install all of these via Arduino IDE → Tools → Manage Libraries
+
+PubSubClient       by Nick O'Leary      >= 2.8.0
+ArduinoJson        by Benoit Blanchon   >= 6.0.0
+TinyGPSPlus        by Mikal Hart        >= 1.0.3
+
+# Board Support Package (Arduino IDE → Preferences → Additional Board URLs):
+# https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json
+# Then: Tools → Board Manager → search "esp32" → Install "esp32 by Espressif Systems"
